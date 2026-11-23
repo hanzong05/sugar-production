@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:sugar_production/core/theme/app_theme.dart';
 import 'package:sugar_production/core/theme/theme_extensions.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'dart:io';
 
 // ─────────────────────────────────────────────
@@ -244,26 +245,39 @@ class VerificationImage extends StatelessWidget {
   final String cprNo;
   final BoxFit fit;
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-
-    // 🔥 HARD CODE FILE NAME
+  File? _getImageFile() {
     final fileName = '${type}_$cprNo.jpg';
 
-    // 🔥 HARD CODE DIRECTORY
-    final fullPath = '//storage/emulated/0/DCIM/CPR_IMAGES/$fileName';
+    final mainPath = AppStorage.cprImagePath(fileName);
+    final mainFile = File(mainPath);
 
-    debugPrint('Generated path: $fullPath');
+    if (mainFile.existsSync()) {
+      debugPrint('Image found in main storage: $mainPath');
+      return mainFile;
+    }
 
-    final file = File(fullPath);
+    final backupPath = AppStorage.cprBackupPath(cprNo, fileName);
+    final backupFile = File(backupPath);
 
-    if (!file.existsSync()) {
+    if (backupFile.existsSync()) {
+      debugPrint('Image found in backup storage: $backupPath');
+      return backupFile;
+    }
+
+    debugPrint('Image not found in any location. Main: $mainPath, Backup: $backupPath');
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final imageFile = _getImageFile();
+
+    if (imageFile == null) {
       return const _ErrorPlaceholder(message: "Image Not Found");
     }
 
     return Image.file(
-      file,
+      imageFile,
       fit: fit,
       width: double.infinity,
       height: double.infinity,

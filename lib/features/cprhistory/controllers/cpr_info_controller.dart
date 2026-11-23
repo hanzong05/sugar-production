@@ -98,9 +98,9 @@ class CprInfoController extends ChangeNotifier {
     'sourceplanter_code': sourcePlanterCode,
   };
 
-  void print() {
+  Future<void> print() async {
     final service = Printcprinforeprint();
-    service.printingcount(cpr, 1, cpr.colcprid, printDetails);
+    await service.printingcount(cpr, 1, cpr.colcprid, printDetails);
   }
 
   String formatDate(String? s) {

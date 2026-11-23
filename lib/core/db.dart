@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'package:path/path.dart';
 
 // Users table columns
@@ -152,7 +154,7 @@ class DBHelper {
 
     return await openDatabase(
       path,
-      version: 5,
+      version: 7,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE $userTable (
@@ -160,7 +162,7 @@ class DBHelper {
             $username TEXT NOT NULL UNIQUE,
             $password TEXT NOT NULL,
             $fullname TEXT,
-            $issynced NTEGER
+            $issynced INTEGER
           )
         ''');
 
@@ -347,45 +349,70 @@ class DBHelper {
         //   )
         // ''');
 
-        await db.insert(planterTable, {
-          colPlid: 1,
-          colPlcode: 'PL001',
-          colPlname: 'Juan Dela Cruz',
-          colPltraflag: 'I',
-        });
+        // await db.insert(planterTable, {
+        //   colPlid: 1,
+        //   colPlcode: 'PL001',
+        //   colPlname: 'Juan Dela Cruz',
+        //   colPltraflag: 'I',
+        // });
 
-        // Seed 1 Request with for_cpr = 2
-        await db.insert(requestTable, {
-          colReqid: 1,
-          colReqplname: 'Juan Dela Cruz',
-          colReqplcode: 'PL001',
-          colReqno: 'REQ-0001',
-          colReqttlqty: 100,
-          colReqplid: 1,
-          colReqlothectare: '2.5',
-          colReqlotlocation: 'North Field',
-          colReqdlqty: 0,
-          colReqrmqty: 100,
-          colReqdtr: DateTime.now().toString(),
-          colforcpr: 2,
-          colReqtraflag: 'I',
-        });
+        // // Seed 1 Request with for_cpr = 2
+        // await db.insert(requestTable, {
+        //   colReqid: 1,
+        //   colReqplname: 'Juan Dela Cruz',
+        //   colReqplcode: 'PL001',
+        //   colReqno: 'REQ-0001',
+        //   colReqttlqty: 100,
+        //   colReqplid: 1,
+        //   colReqlothectare: '2.5',
+        //   colReqlotlocation: 'North Field',
+        //   colReqdlqty: 0,
+        //   colReqrmqty: 100,
+        //   colReqdtr: DateTime.now().toString(),
+        //   colforcpr: 2,
+        //   colReqtraflag: 'I',
+        // });
       },
 
-      onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 6) {
-          // await db.execute('''
-          //   CREATE TABLE $sampletable (
-          //     $sampletableid  INTEGER PRIMARY KEY,
-          //     $message TEXT
-          //   )
-          // ''');
-          // await db.insert(sampletable, {
-          //   sampletableid: 1,
-          //   message: 'SAMPLE TABLE TO',
-          // });
-        }
-      },
+      // onUpgrade: (db, oldVersion, newVersion) async {
+      //   if (oldVersion < 6) {
+      //     await db.execute('''
+      //       ALTER TABLE $userTable
+      //       ADD COLUMN $issynced INTEGER
+      //     ''');
+      //   }
+
+      //   if (oldVersion < 7) {
+      //     // Lot pictures were marked 'S' locally although the server never
+      //     // received them. Put them back to 'A' so the next sync re-uploads.
+      //     // Only rows whose image file is on the device are reset, because a
+      //     // pending record cannot be uploaded without its picture.
+      //     final rows = await db.query(
+      //       lotPicturesTable,
+      //       columns: [collpid, collpreqid, collptraflag, colaptraflag],
+      //     );
+      //     for (final r in rows) {
+      //       final reqId = r[collpreqid]?.toString() ?? '';
+      //       final updates = <String, Object?>{};
+      //       if (r[collptraflag] == 'S' &&
+      //           File(AppStorage.lotPicturePath('lp_$reqId.jpg')).existsSync()) {
+      //         updates[collptraflag] = 'A';
+      //       }
+      //       if (r[colaptraflag] == 'S' &&
+      //           File(AppStorage.lotPicturePath('ap_$reqId.jpg')).existsSync()) {
+      //         updates[colaptraflag] = 'A';
+      //       }
+      //       if (updates.isNotEmpty) {
+      //         await db.update(
+      //           lotPicturesTable,
+      //           updates,
+      //           where: '$collpid = ?',
+      //           whereArgs: [r[collpid]],
+      //         );
+      //       }
+      //     }
+      //   }
+      // },
     );
   }
 

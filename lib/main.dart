@@ -4,6 +4,7 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'app.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'package:sugar_production/core/services/auth_service.dart';
 import 'package:sugar_production/core/services/background_service.dart';
 import 'package:sugar_production/core/services/notification.dart';
@@ -13,6 +14,8 @@ late final ThemeNotifier themeNotifier;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  await AppStorage.init();
 
   _hideSystemUI();
 

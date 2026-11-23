@@ -2,9 +2,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:sugar_production/models/modplanter.dart';
 import 'package:sugar_production/core/services/lotpicture_service.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'package:sugar_production/core/services/data.dart' show LotPicNotifier;
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 import 'dart:typed_data'; // ← add this
 
 class LandPrepController extends ChangeNotifier {
@@ -22,7 +21,6 @@ class LandPrepController extends ChangeNotifier {
   bool plantedAreaSynced = false;
   String? landPrepDate;
   String? plantedAreaDate;
-  // In LandPrepController — add these fields:int
   DateTime? landPrepInputDate;
   DateTime? plantedInputDate;
 
@@ -51,35 +49,33 @@ class LandPrepController extends ChangeNotifier {
     String prefix,
     String id,
   ) async {
-    Directory directory;
-
-    if (Platform.isAndroid) {
-      directory = Directory('/storage/emulated/0/DCIM/LOT_PICTURES');
-    } else {
-      directory = await getApplicationDocumentsDirectory();
-    }
-
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-
-    final String filePath = p.join(directory.path, '${prefix}_$id.jpg');
+    final String filePath = AppStorage.lotPicturePath('${prefix}_$id.jpg');
     final file = File(filePath);
     await file.writeAsBytes(bytes);
+
+    // Save backup copy to Downloads folder
+    await _saveBackupLotPicture(bytes, prefix, id);
 
     return filePath;
   }
 
-  Future<File?> _getSavedImageFile(String prefix, String id) async {
-    Directory directory;
-
-    if (Platform.isAndroid) {
-      directory = Directory('/storage/emulated/0/DCIM/LOT_PICTURES');
-    } else {
-      directory = await getApplicationDocumentsDirectory();
+  Future<void> _saveBackupLotPicture(
+    Uint8List bytes,
+    String prefix,
+    String id,
+  ) async {
+    try {
+      await AppStorage.ensureLotPictureBackupDir();
+      final backupPath = AppStorage.lotPictureBackupPath('${prefix}_$id.jpg');
+      final backupFile = File(backupPath);
+      await backupFile.writeAsBytes(bytes, flush: true);
+    } catch (e) {
+      debugPrint('Error saving backup lot picture: $e');
     }
+  }
 
-    final String filePath = p.join(directory.path, '${prefix}_$id.jpg');
+  Future<File?> _getSavedImageFile(String prefix, String id) async {
+    final String filePath = AppStorage.lotPicturePath('${prefix}_$id.jpg');
     final file = File(filePath);
 
     if (await file.exists()) {

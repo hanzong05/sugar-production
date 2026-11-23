@@ -6,6 +6,7 @@ import 'package:sugar_production/widgets/search_bar.dart';
 import 'package:sugar_production/widgets/empty_state.dart';
 import '../controllers/cpr_history_controller.dart';
 import '../widgets/cpr_history_widgets.dart';
+import '../screens/cpr_info.dart';
 import 'package:sugar_production/core/theme/theme_extensions.dart';
 
 class CprsHistory extends StatefulWidget {
@@ -100,7 +101,14 @@ class _CprsHistoryState extends State<CprsHistory> {
                         : CprList(
                             cprs: _ctrl.filteredCprs,
                             onRefresh: _ctrl.loadCprs,
-                            onTap: widget.onCprTap ?? (_) {},
+                            onTap: widget.onCprTap ?? (cpr) {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => CprInfo(cpr: cpr),
+                                ),
+                              );
+                            },
                             formatDate: _ctrl.formatDate,
                           ),
                   ),

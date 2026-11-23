@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:sugar_production/core/theme/app_theme.dart';
 import 'package:sugar_production/core/theme/theme_extensions.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'dart:io';
 import 'package:sugar_production/core/services/data.dart';
 
@@ -265,7 +266,7 @@ class _MediaCardState extends State<MediaCard> {
   bool _hasImage = false;
 
   String get _fullPath =>
-      '/storage/emulated/0/DCIM/LOT_PICTURES/${widget.type}_${widget.requestId}.jpg';
+      AppStorage.lotPicturePath('${widget.type}_${widget.requestId}.jpg');
 
   @override
   void initState() {
@@ -413,24 +414,42 @@ class VerificationImage extends StatelessWidget {
   final String requestId;
   final BoxFit fit;
 
+  File? _getImageFile() {
+    final fileName = '${type}_$requestId.jpg';
+
+    final mainPath = AppStorage.lotPicturePath(fileName);
+    final mainFile = File(mainPath);
+
+    if (mainFile.existsSync()) {
+      debugPrint('Lot picture found in main storage: $mainPath');
+      return mainFile;
+    }
+
+    final backupPath = AppStorage.lotPictureBackupPath(fileName);
+    final backupFile = File(backupPath);
+
+    if (backupFile.existsSync()) {
+      debugPrint('Lot picture found in backup storage: $backupPath');
+      return backupFile;
+    }
+
+    debugPrint('Lot picture not found in any location. Main: $mainPath, Backup: $backupPath');
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final fileName = '${type}_$requestId.jpg';
-    final fullPath = '/storage/emulated/0/DCIM/LOT_PICTURES/$fileName';
+    final imageFile = _getImageFile();
 
-    debugPrint('LP full path: $fullPath');
-
-    final file = File(fullPath);
-
-    if (!file.existsSync()) {
+    if (imageFile == null) {
       return const _ErrorPlaceholder(message: 'Image Not Found');
     }
 
     return Image.file(
-      file,
+      imageFile,
       // ValueKey ensures Flutter discards the cached decode and re-reads
       // the file from disk after a sync downloads a new image.
-      key: ValueKey(fullPath),
+      key: ValueKey(imageFile.path),
       fit: fit,
       width: double.infinity,
       height: double.infinity,

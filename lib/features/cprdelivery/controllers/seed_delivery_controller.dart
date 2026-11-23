@@ -13,9 +13,8 @@ import 'package:sugar_production/core/services/location_service.dart';
 import 'package:sugar_production/core/services/src_planter_service.dart';
 import 'package:sugar_production/core/services/cutting_service.dart';
 import 'package:sugar_production/core/services/lotcode_service.dart';
+import 'package:sugar_production/core/services/app_storage.dart';
 import 'package:sugar_production/core/services/data.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 
 class SeedDeliveryController extends ChangeNotifier {
   final Map<String, dynamic> request;
@@ -97,23 +96,29 @@ class SeedDeliveryController extends ChangeNotifier {
     String prefix,
     String id,
   ) async {
-    Directory directory;
-
-    if (Platform.isAndroid) {
-      directory = Directory('/storage/emulated/0/DCIM/CPR_IMAGES');
-    } else {
-      directory = await getApplicationDocumentsDirectory();
-    }
-
-    if (!await directory.exists()) {
-      await directory.create(recursive: true);
-    }
-
-    final filePath = p.join(directory.path, '${prefix}_$id.jpg');
+    final filePath = AppStorage.cprImagePath('${prefix}_$id.jpg');
     final file = File(filePath);
     await file.writeAsBytes(bytes, flush: true);
 
+    // Save backup copy to Downloads folder
+    await _saveBackupImage(bytes, prefix, id);
+
     return filePath;
+  }
+
+  Future<void> _saveBackupImage(
+    Uint8List bytes,
+    String prefix,
+    String id,
+  ) async {
+    try {
+      await AppStorage.ensureBackupDir(id);
+      final backupPath = AppStorage.cprBackupPath(id, '${prefix}_$id.jpg');
+      final backupFile = File(backupPath);
+      await backupFile.writeAsBytes(bytes, flush: true);
+    } catch (e) {
+      debugPrint('Error saving backup image: $e');
+    }
   }
 
   // ── Load Dropdowns ──────────────────────────────────────────────

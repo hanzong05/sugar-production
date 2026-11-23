@@ -55,12 +55,20 @@ class _SyncScreenState extends State<SyncScreen> {
       final success = await _ctrl.sync(context, conntype);
       if (mounted) {
         Navigator.of(context).pop(); // close progress dialog
+        final failed = _ctrl.failedCprRefs;
+        final String message;
+        if (!success) {
+          message = _ctrl.statusText;
+        } else if (failed.isNotEmpty) {
+          message =
+              'Sync completed, but ${failed.length} record(s) failed to upload:\n\n${failed.join('\n')}';
+        } else {
+          message = 'Data synchronized successfully';
+        }
         SyncResultDialog.show(
           context,
-          success: success,
-          message: success
-              ? 'Data synchronized successfully'
-              : _ctrl.statusText,
+          success: success && failed.isEmpty,
+          message: message,
         );
       }
     } catch (e) {

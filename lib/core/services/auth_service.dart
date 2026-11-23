@@ -28,15 +28,15 @@ class AuthService {
 
   Future<void> seedDefaultUsers() async {
     // Check if the default user already exists
-    final existingUser = await DBHelper.getUserByUsername('1266');
+    final existingUser = await DBHelper.getUserByUsername('9048');
 
     if (existingUser == null) {
       // Insert the default user
       await DBHelper.insertUser({
-        'usernameid': 319,
-        'username': '1266',
-        'password': '12660',
-        'fullname': 'Sample User',
+        'usernameid': 821,
+        'username': '9057',
+        'password': '90570',
+        'fullname': 'DELOS REYES, JIMMUEL',
       });
 
       // final permissions = [

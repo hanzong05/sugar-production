@@ -27,7 +27,7 @@ class ProfileController extends ChangeNotifier {
   Future<void> loadVersion() async {
     final packageinfo = await PackageInfo.fromPlatform();
 
-    appVersion = "${packageinfo.version}(${packageinfo.buildNumber})";
+    appVersion = "${packageinfo.version}+${packageinfo.buildNumber}";
 
     notifyListeners();
 

@@ -9,6 +9,8 @@ class SyncController extends ChangeNotifier {
   double progress = 0.0;
   String statusText = '';
 
+  List<String> get failedCprRefs => _syncService.failedCprRefs;
+
   Future<bool> sync(BuildContext context, int conntype) async {
     isSyncing = true;
     progress = 0.0;

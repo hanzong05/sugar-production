@@ -64,9 +64,9 @@ class _CprInfoState extends State<CprInfo> {
     super.dispose();
   }
 
-  void _onPrint() {
+  Future<void> _onPrint() async {
     try {
-      // _ctrl.print();
+      await _ctrl.print();
       _showSnackBar(
         'Printing ${widget.cpr.colccprrefno}...',
         isError: false,

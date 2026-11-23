@@ -282,7 +282,7 @@ void onStart(ServiceInstance service) async {
 
   bool isPolling = false;
 
-  Timer.periodic(const Duration(seconds: 5), (_) async {
+  Timer.periodic(const Duration(hours: 1), (_) async {
     if (userId.isEmpty) {
       userId = prefs.getInt(userIdKey)?.toString() ?? '';
     }
