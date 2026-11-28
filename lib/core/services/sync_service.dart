@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/http.dart' show Response;
@@ -24,6 +25,7 @@ import 'package:sugar_production/models/moduserpermissions.dart';
 import 'package:sugar_production/core/constants/globals.dart' as globals;
 import 'package:sugar_production/core/services/app_storage.dart';
 import 'package:sugar_production/core/services/data.dart';
+import 'package:sugar_production/core/services/sync_download.dart';
 
 IOClient _makeImageClient() {
   final ioClient = HttpClient();
@@ -111,6 +113,9 @@ Future<void> download_lp_Image(int imageName, String requestId) async {
 }
 
 class SyncService {
+  SyncService({http.Client? client}) : _client = client;
+  final http.Client? _client;
+
   // Progress callback
   Function(double progress, String status)? onProgress;
 
@@ -170,18 +175,26 @@ class SyncService {
     }
   }
 
-  /// Tells the server which records are not fully saved/synced.
+  /// Tells the server which records are not fully saved/synced for ONE phase
+  /// (`upload` or `download`). The server resolves the phase's earlier
+  /// pending records against this report, so an empty map `{}` is meaningful
+  /// ("everything is saved") and IS sent. Callers must not call this after a
+  /// parse/DB/verification failure unless they pass what is still missing.
   /// Never throws: reporting must not break the sync itself.
-  Future<void> _reportUnsynced(
+  @visibleForTesting
+  Future<bool> reportUnsynced(
     String phase,
     Map<String, List<String>> unsynced,
   ) async {
-    unsynced.removeWhere((_, v) => v.isEmpty);
-    if (unsynced.isEmpty) return;
-    print('SYNC-VERIFY unsynced ($phase): $unsynced');
+    final report = <String, List<String>>{
+      for (final e in unsynced.entries)
+        if (e.value.isNotEmpty) e.key: e.value,
+    };
+    print('SYNC-VERIFY report ($phase): '
+        '${report.map((k, v) => MapEntry(k, v.length))}');
     try {
-      await http
-          .post(
+      final post = _client?.post ?? http.post;
+      final r = await post(
             Uri.parse('${ApiConstants.baseUrl}/${ApiConstants.syncReport}'),
             headers: {
               HttpHeaders.authorizationHeader: globals.globalhttpauth
@@ -190,28 +203,40 @@ class SyncService {
             body: {
               'usernameid': globals.globalusernameid.toString(),
               'phase': phase,
-              'unsynced': jsonEncode(unsynced),
+              'unsynced': jsonEncode(report),
             },
           )
           .timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) {
+        print('SYNC-VERIFY report ($phase) rejected: HTTP ${r.statusCode}');
+        return false;
+      }
+      return true;
     } catch (e) {
-      print('SYNC-VERIFY report failed: $e');
+      print('SYNC-VERIFY report failed ($phase): ${e.runtimeType}');
+      return false;
     }
   }
 
   /// After the first (download) sync: confirm every record the server sent
-  /// really exists in the local database. Returns what is missing.
+  /// really exists in the local database. Returns what is missing, labelled
+  /// the way the server's report expects (see [expected]'s `labels`).
+  /// `labels` maps local id -> report key (CPR refno / request id).
   Future<Map<String, List<String>>> _verifyDownloaded(
     Database db,
-    Map<String, ({String table, String idCol, List<String> ids})> expected,
+    Map<String, ({String table, String idCol, Map<String, String> labels})>
+    expected,
   ) async {
     final missing = <String, List<String>>{};
     for (final entry in expected.entries) {
       final e = entry.value;
-      if (e.ids.isEmpty) continue;
+      if (e.labels.isEmpty) continue;
       final rows = await db.query(e.table, columns: [e.idCol]);
       final have = rows.map((r) => r[e.idCol].toString()).toSet();
-      final lost = e.ids.where((id) => !have.contains(id)).toList();
+      final lost = e.labels.entries
+          .where((l) => !have.contains(l.key))
+          .map((l) => l.value)
+          .toList();
       if (lost.isNotEmpty) missing[entry.key] = lost;
     }
     return missing;
@@ -232,9 +257,45 @@ class SyncService {
       whereArgs: ['A', 'A'],
     );
     return {
-      'cpr': cpr.map((r) => (r['cpr_refno'] ?? r['cpr_id']).toString()).toList(),
+      'cpr': cpr
+          .map((r) => (r['cpr_refno'] ?? r['cpr_id']).toString())
+          .toList(),
       'lotpictures': lp.map((r) => 'request ${r['request_id']}').toList(),
     };
+  }
+
+  /// Upload verification: whatever is still pending locally was not saved on
+  /// the server. Reported even when nothing is pending (`{}` resolves the
+  /// server's earlier pending upload records, e.g. after a successful retry).
+  @visibleForTesting
+  Future<void> verifyAndReportUpload(Database db) async {
+    await reportUnsynced('upload', await _verifyUploaded(db));
+  }
+
+  /// Update-sync download: parse -> save -> verify, and only then report.
+  /// Success reports `{}` for the download phase; a verification failure
+  /// reports what is still missing; HTTP/parse/DB failures send NO report
+  /// (an empty one would wrongly resolve the server's pending records).
+  /// Does not notify the UI; the caller does after this returns.
+  @visibleForTesting
+  Future<DownloadResult> processDownload(Database db, Response resp) async {
+    final DownloadResult result;
+    try {
+      final payload = parseUpdateResponse(
+        statusCode: resp.statusCode,
+        contentType: resp.headers['content-type'],
+        body: resp.body,
+      );
+      // Shape only (status, type, keys, counts) - never row values.
+      print('SYNC-DOWNLOAD ${payload.summary}');
+      _updateProgress(0.85, 'Saving downloaded data...');
+      result = await applyUpdatePayload(db, payload);
+    } on SyncDownloadException catch (e) {
+      if (e.missing.isNotEmpty) await reportUnsynced('download', e.missing);
+      rethrow;
+    }
+    await reportUnsynced('download', const {});
+    return result;
   }
 
   Future<void> _addImageFilePart(
@@ -255,6 +316,147 @@ class SyncService {
         filename: '$fieldName.jpg',
       ),
     );
+  }
+
+  void _addCprs(Batch batch, Cprjson cprjson) {
+          for (final item in cprjson.data) {
+            final id = int.tryParse(item.id ?? '0') ?? 0;
+            final cprId = int.tryParse(item.id ?? '0') ?? 0;
+            final cprRefno = item.cpr_refno ?? '';
+            final requestId = int.tryParse(item.request_id ?? '0') ?? 0;
+            final locationId = int.tryParse(item.location_id ?? '0') ?? 0;
+            final varietyId = int.tryParse(item.variety_id ?? '0') ?? 0;
+            final planterId = int.tryParse(item.planter_id ?? '0') ?? 0;
+            final cutterId = int.tryParse(item.cutter_id ?? '0') ?? 0;
+            final qty = int.tryParse(item.qty ?? '0') ?? 0;
+            final deliveryDate = item.delivery_date ?? '';
+            final deliveredById =
+                int.tryParse(item.delivered_by_id ?? '0') ?? 0;
+            final recievedBy = item.recieved_by ?? '';
+            final series = int.tryParse(item.series ?? '0') ?? 0;
+            final sourcePlanter = int.tryParse(item.source_planter ?? '0') ?? 0;
+            final traflag = item.traflag ?? '';
+            final printCount = int.tryParse(item.print_count ?? '0') ?? 0;
+            final rcvfrId = int.tryParse(item.rcvfr_id ?? '0') ?? 0;
+            final haulingPaid = (double.tryParse(item.hauling_paid ?? '0') ?? 0)
+                .toInt();
+
+            final haulingAmount =
+                (double.tryParse(item.hauling_amount ?? '0') ?? 0.0).toInt();
+
+            final cuttingmode = int.tryParse(item.cuttingmode ?? '0') ?? 0;
+
+            final cuttingdate = item.cuttingdate ?? '';
+
+            final cuttingPaid =
+                (double.tryParse(item.cutting_paid ?? '0') ?? 0.0).toInt();
+
+            final cuttingAmount =
+                (double.tryParse(item.cutting_amount ?? '0') ?? 0.0).toInt();
+
+            final sacksPaid = (double.tryParse(item.sacks_paid ?? '0') ?? 0.0)
+                .toInt();
+
+            final sacksAmount =
+                (double.tryParse(item.sacks_amount ?? '0') ?? 0.0).toInt();
+
+            final othersPaid = (double.tryParse(item.others_paid ?? '0') ?? 0.0)
+                .toInt();
+
+            final othersAmount =
+                (double.tryParse(item.others_amount ?? '0') ?? 0.0).toInt();
+            final lotCode = item.lot_code ?? '';
+            // download_cpr_Image(id, cprRefno);
+            var x = CPR(
+              cprId,
+              cprRefno,
+              requestId,
+              locationId,
+              varietyId,
+              planterId,
+              cutterId,
+              qty,
+              deliveryDate,
+              printCount,
+              deliveredById,
+              recievedBy,
+              series,
+              sourcePlanter,
+              traflag,
+              rcvfrId,
+              haulingPaid,
+              haulingAmount,
+              cuttingmode,
+              cuttingdate,
+              cuttingPaid,
+              cuttingAmount,
+              sacksPaid,
+              sacksAmount,
+              othersPaid,
+              othersAmount,
+              lotCode,
+            );
+            // await DBHelper.insertCPR(yy.toMap());
+            batch.insert(
+              cprtable,
+              x.toMap(),
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+  }
+
+  void _addLotPictures(Batch batch, LotPictureJson lotpicturesjson) {
+          for (final item in lotpicturesjson.data) {
+            final collpid = int.tryParse(item.collpid ?? '') ?? 0;
+            final collpreqid = item.collpreqid ?? '';
+            final collandprep = item.collandprep ?? '';
+            final collandprepdate = item.collandprepdate ?? '';
+            final collandactualdate = item.collandactualdate ?? '';
+            final collandactual = item.collandactual ?? '';
+            final collptraflag = item.collptraflag ?? '';
+            final colaptraflag = item.colaptraflag ?? '';
+            // String? collandtraflag = lotpicturesjson.data[i].collandtraflag;
+            var x = LotPicture(
+              collpid,
+              collpreqid,
+              collandprep,
+              collandprepdate,
+              collandactual,
+              collandactualdate,
+              collptraflag,
+              colaptraflag,
+              // collandtraflag,
+            );
+            // download_lp_Image(collpid, collpreqid ?? '');
+            batch.insert(
+              lotPicturesTable,
+              x.toMap(),
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+  }
+
+  /// Best-effort: a missing image must not fail a sync whose data is saved.
+  /// Returns how many items failed.
+  Future<int> _downloadImages(DownloadResult r) async {
+    var failed = 0;
+    for (final (id, refno) in r.cprImages) {
+      _updateProgress(0.95, 'Downloading images for CPR $refno...');
+      try {
+        await download_cpr_Image(id, refno);
+      } catch (_) {
+        failed++;
+      }
+    }
+    for (final (id, reqId) in r.lpImages) {
+      _updateProgress(0.98, 'Downloading lot pictures for request $reqId...');
+      try {
+        await download_lp_Image(id, reqId);
+      } catch (_) {
+        failed++;
+      }
+    }
+    return failed;
   }
 
   Future<bool?> savesyncfirst(context, conntype) async {
@@ -494,143 +696,44 @@ class SyncService {
 
           _updateProgress(0.95, 'Processing CPR records...');
           // cprjson = CprFromJson(response.body);
-          for (final item in cprjson.data) {
-            final id = int.tryParse(item.id ?? '0') ?? 0;
-            final cprId = int.tryParse(item.id ?? '0') ?? 0;
-            final cprRefno = item.cpr_refno ?? '';
-            final requestId = int.tryParse(item.request_id ?? '0') ?? 0;
-            final locationId = int.tryParse(item.location_id ?? '0') ?? 0;
-            final varietyId = int.tryParse(item.variety_id ?? '0') ?? 0;
-            final planterId = int.tryParse(item.planter_id ?? '0') ?? 0;
-            final cutterId = int.tryParse(item.cutter_id ?? '0') ?? 0;
-            final qty = int.tryParse(item.qty ?? '0') ?? 0;
-            final deliveryDate = item.delivery_date ?? '';
-            final deliveredById =
-                int.tryParse(item.delivered_by_id ?? '0') ?? 0;
-            final recievedBy = item.recieved_by ?? '';
-            final series = int.tryParse(item.series ?? '0') ?? 0;
-            final sourcePlanter = int.tryParse(item.source_planter ?? '0') ?? 0;
-            final traflag = item.traflag ?? '';
-            final printCount = int.tryParse(item.print_count ?? '0') ?? 0;
-            final rcvfrId = int.tryParse(item.rcvfr_id ?? '0') ?? 0;
-            final haulingPaid = (double.tryParse(item.hauling_paid ?? '0') ?? 0)
-                .toInt();
-
-            final haulingAmount =
-                (double.tryParse(item.hauling_amount ?? '0') ?? 0.0).toInt();
-
-            final cuttingmode = int.tryParse(item.cuttingmode ?? '0') ?? 0;
-
-            final cuttingdate = item.cuttingdate ?? '';
-
-            final cuttingPaid =
-                (double.tryParse(item.cutting_paid ?? '0') ?? 0.0).toInt();
-
-            final cuttingAmount =
-                (double.tryParse(item.cutting_amount ?? '0') ?? 0.0).toInt();
-
-            final sacksPaid = (double.tryParse(item.sacks_paid ?? '0') ?? 0.0)
-                .toInt();
-
-            final sacksAmount =
-                (double.tryParse(item.sacks_amount ?? '0') ?? 0.0).toInt();
-
-            final othersPaid = (double.tryParse(item.others_paid ?? '0') ?? 0.0)
-                .toInt();
-
-            final othersAmount =
-                (double.tryParse(item.others_amount ?? '0') ?? 0.0).toInt();
-            final lotCode = item.lot_code ?? '';
-            // download_cpr_Image(id, cprRefno);
-            var x = CPR(
-              cprId,
-              cprRefno,
-              requestId,
-              locationId,
-              varietyId,
-              planterId,
-              cutterId,
-              qty,
-              deliveryDate,
-              printCount,
-              deliveredById,
-              recievedBy,
-              series,
-              sourcePlanter,
-              traflag,
-              rcvfrId,
-              haulingPaid,
-              haulingAmount,
-              cuttingmode,
-              cuttingdate,
-              cuttingPaid,
-              cuttingAmount,
-              sacksPaid,
-              sacksAmount,
-              othersPaid,
-              othersAmount,
-              lotCode,
-            );
-            // await DBHelper.insertCPR(yy.toMap());
-            batch.insert(
-              cprtable,
-              x.toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
+          _addCprs(batch, cprjson);
 
           _updateProgress(0.90, 'Processing Lot pics...');
           // lotpicturesjson = LotPictureFromJson(response.body);
-          for (final item in lotpicturesjson.data) {
-            final collpid = int.tryParse(item.collpid ?? '') ?? 0;
-            final collpreqid = item.collpreqid ?? '';
-            final collandprep = item.collandprep ?? '';
-            final collandprepdate = item.collandprepdate ?? '';
-            final collandactualdate = item.collandactualdate ?? '';
-            final collandactual = item.collandactual ?? '';
-            final collptraflag = item.collptraflag ?? '';
-            final colaptraflag = item.colaptraflag ?? '';
-            // String? collandtraflag = lotpicturesjson.data[i].collandtraflag;
-            var x = LotPicture(
-              collpid,
-              collpreqid,
-              collandprep,
-              collandprepdate,
-              collandactual,
-              collandactualdate,
-              collptraflag,
-              colaptraflag,
-              // collandtraflag,
-            );
-            // download_lp_Image(collpid, collpreqid ?? '');
-            batch.insert(
-              lotPicturesTable,
-              x.toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
+          _addLotPictures(batch, lotpicturesjson);
           await batch.commit(noResult: true);
         });
 
         _updateProgress(0.94, 'Verifying saved data...');
+        // Keys follow tbl_flutter_sugar_production_sync_pending: cpr = refno,
+        // lotpictures = "request <request id>" (syncPendingAppend matches it
+        // against collpreqid, not the picture row id), requests = request id.
         final missing = await _verifyDownloaded(db, {
           'cpr': (
             table: cprtable,
             idCol: 'cpr_id',
-            ids: cprjson.data.map((e) => e.id.toString()).toList(),
+            labels: {
+              for (final e in cprjson.data) e.id.toString(): e.cpr_refno,
+            },
           ),
           'lotpictures': (
             table: lotPicturesTable,
             idCol: 'id',
-            ids: lotpicturesjson.data.map((e) => e.collpid.toString()).toList(),
+            labels: {
+              for (final e in lotpicturesjson.data)
+                e.collpid.toString(): 'request ${e.collpreqid}',
+            },
           ),
           'requests': (
             table: requestTable,
             idCol: 'request_id',
-            ids: requestsjson.data.map((e) => e.request_id.toString()).toList(),
+            labels: {
+              for (final e in requestsjson.data)
+                e.request_id.toString(): e.request_id.toString(),
+            },
           ),
         });
-        await _reportUnsynced('download', missing);
+        await reportUnsynced('download', missing);
         if (missing.isNotEmpty) {
           failedCprRefs
             ..clear()
@@ -863,10 +966,12 @@ class SyncService {
             },
           ]);
 
-          if (lpPending)
+          if (lpPending) {
             await _addImageFilePart(request, lpPath, 'lp_$requestid');
-          if (apPending)
+          }
+          if (apPending) {
             await _addImageFilePart(request, apPath, 'ap_$requestid');
+          }
 
           print('LP payload for $lpId: ${request.fields['splotpictures']}');
           final response = await http.Response.fromStream(
@@ -921,204 +1026,52 @@ class SyncService {
 
       // --- VERIFY: anything still pending locally was not saved on server ---
       _updateProgress(0.75, 'Verifying uploaded records...');
-      await _reportUnsynced('upload', await _verifyUploaded(db));
+      await verifyAndReportUpload(db);
 
       // --- PHASE 3: MASTER DATA DOWNLOAD ---
-      _updateProgress(0.80, 'Downloading updated master data...');
+      // Upload and download outcomes are reported separately: an upload that
+      // worked must never make a failed download look successful.
+      final uploadNote = failedCprRefs.isEmpty
+          ? 'Upload OK'
+          : 'Upload: ${failedCprRefs.length} record(s) failed';
+      _updateProgress(0.80, '$uploadNote. Downloading master data...');
 
-      final finalReq = await http
-          .post(
-            uri,
-            body: {'usernameid': globals.globalusernameid.toString()},
-            headers: {
-              HttpHeaders.authorizationHeader: globals.globalhttpauth
-                  .toString(),
-            },
-          )
-          .timeout(const Duration(minutes: 1));
-      print(finalReq.body);
-
-      if (finalReq.statusCode == 200) {
-        final batch = db.batch();
-        final Map<String, dynamic> decodedData = jsonDecode(finalReq.body);
-        print(
-          'SYNC-DEBUG keys=${decodedData.keys.toList()} '
-          'planters=${(decodedData['planters'] as List?)?.length} '
-          'sprequest=${(decodedData['sprequest'] as List?)?.length}',
-        );
-
-        _updateProgress(0.85, 'Processing Master Data...');
-
-        // 1. Planters - Passing only the 'planters' section
-        if (decodedData.containsKey('planters')) {
-          for (var p in decodedData['planters']) {
-            batch.insert(
-              planterTable,
-              Planter(
-                int.tryParse(p['plid'].toString()) ?? 0,
-                p['plcode'],
-                p['plname'],
-                p['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        if (decodedData.containsKey('plantersource')) {
-          for (var p in decodedData['plantersource']) {
-            batch.insert(
-              srcplanterTable,
-              SourcePlanter(
-                int.tryParse(p['plid'].toString()) ?? 0,
-                p['plcode'],
-                p['plname'],
-                p['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        if (decodedData.containsKey('lotcodes')) {
-          for (var p in decodedData['lotcodes']) {
-            batch.insert(
-              lotcodeTable,
-              Lots(
-                int.tryParse(p['id'].toString()) ?? 0,
-                p['description'],
-                int.tryParse(p['pl_id'].toString()) ?? 0,
-                p['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        // 2. Requests - Passing only the 'sprequest' section
-        if (decodedData.containsKey('sprequest')) {
-          for (var r in decodedData['sprequest']) {
-            batch.insert(
-              requestTable,
-              Requests(
-                int.tryParse('${r['request_id']}') ?? 0,
-                int.tryParse('${r['request_no']}') ?? 0,
-                (r['request_date'] ?? '').toString(),
-                (r['pl_code'] ?? '').toString(),
-                (r['pl_name'] ?? '').toString(),
-                (r['location'] ?? '').toString(),
-                (r['area'] ?? '').toString(),
-                double.tryParse('${r['qty']}')?.toInt() ?? 0,
-                double.tryParse('${r['remaining_qty']}')?.toInt() ?? 0,
-                double.tryParse('${r['delivered_qty']}')?.toInt() ?? 0,
-                int.tryParse('${r['plid']}') ?? 0,
-                int.tryParse('${r['forcpr']}') ?? 0,
-                (r['traflag'] ?? '').toString(),
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        // 3. Coordinators - Passing only the 'coordinator' section
-        if (decodedData.containsKey('coordinator')) {
-          for (var c in decodedData['coordinator']) {
-            batch.insert(
-              frTable,
-              Coordinators(
-                int.tryParse(c['fr_id'].toString()) ?? 0,
-                c['fr_code'],
-                c['fr_name'],
-                c['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        // 4. Varieties - Passing only the 'variety' section
-        if (decodedData.containsKey('cutters')) {
-          for (var v in decodedData['cutters']) {
-            batch.insert(
-              cuttertable,
-              Cutters(
-                int.tryParse(v['id'].toString()) ?? 0,
-                v['description'],
-                v['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        if (decodedData.containsKey('cuttingmode')) {
-          for (var v in decodedData['cuttingmode']) {
-            batch.insert(
-              cuttingmodetable,
-              Cutting(
-                int.tryParse(v['id'].toString()) ?? 0,
-                v['description'],
-                v['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        if (decodedData.containsKey('variety')) {
-          for (var v in decodedData['variety']) {
-            batch.insert(
-              varietytable,
-              Variety(
-                int.tryParse(v['id'].toString()) ?? 0,
-                v['description'],
-                v['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        if (decodedData.containsKey('locationsource')) {
-          for (var v in decodedData['locationsource']) {
-            batch.insert(
-              locationtable,
-              Location(
-                int.tryParse(v['loid'].toString()) ?? 0,
-                v['locode'],
-                v['location'],
-                v['traflag'],
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        // 5. Permissions - Passing only the 'permission' section
-        if (decodedData.containsKey('permission')) {
-          for (var p in decodedData['permission']) {
-            batch.insert(
-              userpermissionstable,
-              UserPermissions(
-                int.tryParse(p['moduleid'].toString()) ?? 0,
-                int.tryParse(p['hasaccess'].toString()) ?? 0,
-              ).toMap(),
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-          }
-        }
-
-        await batch.commit(noResult: true);
-        DataNotifier.instance.notify();
-        _updateProgress(1.0, 'Sync Completed');
-        return true;
-      } else {
-        _updateProgress(
-          1.0,
-          'Uploads finished, but Master Data refresh failed.',
-        );
-        return true;
+      Response finalReq;
+      try {
+        finalReq = await http
+            .post(
+              uri,
+              body: {'usernameid': globals.globalusernameid.toString()},
+              headers: {
+                HttpHeaders.authorizationHeader: globals.globalhttpauth
+                    .toString(),
+              },
+            )
+            .timeout(const Duration(minutes: 1));
+      } catch (e) {
+        print('SYNC-DOWNLOAD request error: ${e.runtimeType}');
+        _updateProgress(0, '$uploadNote. Download failed: ${_friendlyError(e)}');
+        return false;
       }
+
+      final DownloadResult result;
+      try {
+        result = await processDownload(db, finalReq);
+      } on SyncDownloadException catch (e) {
+        print('SYNC-DOWNLOAD failed: $e');
+        _updateProgress(0, '$uploadNote. $e');
+        return false;
+      }
+
+      // Rows are committed and verified: only now refresh the UI.
+      DataNotifier.instance.notify();
+      final imageFailures = await _downloadImages(result);
+      _updateProgress(
+        1.0,
+        '$uploadNote. Download OK - ${result.summary}'
+        '${imageFailures > 0 ? '; $imageFailures image(s) not downloaded' : ''}',
+      );
+      return true;
     } catch (e, st) {
       print('SYNC-DEBUG savesync error: $e\n$st');
       _updateProgress(0, _friendlyError(e));

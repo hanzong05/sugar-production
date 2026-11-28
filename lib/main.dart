@@ -22,7 +22,6 @@ Future<void> main() async {
   // REQUEST PERMISSIONS
   await _requestPermissions();
 
-  await AuthService().seedDefaultUsers();
   await NotificationUtils.init();
   await initBackgroundService();
 

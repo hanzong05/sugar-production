@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:sugar_production/core/services/sync_service.dart';
-import 'package:sugar_production/core/services/data.dart';
 
 class SyncController extends ChangeNotifier {
   final _syncService = SyncService();
@@ -24,9 +23,7 @@ class SyncController extends ChangeNotifier {
     };
 
     try {
-      final success = await _syncService.checkiffirst(context, conntype);
-      if (success) DataNotifier.instance.notifyListeners();
-      return success;
+      return await _syncService.checkiffirst(context, conntype);
     } catch (e) {
       rethrow;
     } finally {

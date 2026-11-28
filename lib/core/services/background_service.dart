@@ -74,6 +74,12 @@ void onStart(ServiceInstance service) async {
     }
   });
 
+  // Logout: forget the user so polling stops until the next verified login.
+  service.on('clearUser').listen((_) async {
+    userId = '';
+    await prefs.remove(userIdKey);
+  });
+
   // Future<void> pollForUser(String uid) async {
   //   try {
   //     final apiEndpoint =
